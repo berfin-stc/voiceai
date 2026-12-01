@@ -1,0 +1,219 @@
+BookProject - Soru ve Cevaplar
+===============================
+
+
+1. Problem Tanımı ve Uygun Veri Setinin Seçimi
+===============================================
+
+Problem: Bir kitabın başlığı ve açıklaması verildiğinde, kitabın türünü (genre) otomatik olarak tahmin eden bir metin sınıflandırma modelidir.
+
+Görev türü: Çok sınıflı (multi-class) metin sınıflandırması — bir girdi için yalnızca bir sınıf tahmin edilir.
+
+Veri seti: data/books.csv — 51 kitap, 6 sütun:
+
+  Sütun       | İçerik
+  ------------|-----------------------------------------------
+  title       | Kitap adı
+  author      | Yazar
+  genre       | Hedef değişken (6 sınıf)
+  year        | Yayın yılı
+  isbn        | ISBN numarası
+  description | Kitap özeti (ana öznitelik kaynağı)
+
+6 sınıf (label):
+  Fiction | Science Fiction | Mystery | Biography | Science | History
+
+Veri seçimi gerekçesi: Kitap başlığı ve özeti, türü belirleyen en güçlü metinsel ipuçlarını barındırır. author, year, isbn gibi yapısal alanlar türü doğrudan yansıtmaz, bu yüzden sadece title + description birleşimi kullanılmıştır (dataloader.py satır 29-30).
+
+
+2. Veri Temizleme, Görselleştirme ve PyTorch DataLoader Hazırlığı
+==================================================================
+
+Veri temizleme (dataloader.py satır 34-36):
+
+  df = pd.read_csv(csv_path)
+  df = df.dropna(subset=["title", "genre", "description"])  # eksik satırları at
+  df["text"] = df.apply(build_text, axis=1)  # title + description birleştir
+
+Sadece kritik sütunlardaki (title, genre, description) boş satırlar temizlenir. Mevcut veri setinde eksik veri yoktur.
+
+Görselleştirme (evaluate.py satır 85-103):
+plot_genre_distribution() fonksiyonu matplotlib bar grafiği üretir — her türdeki kitap sayısını gösterir. Bu grafik /dataset sayfasında sergilenir.
+
+Öznitelik mühendisliği — TF-IDF (dataloader.py satır 42-43):
+
+  vectorizer = TfidfVectorizer(max_features=500, stop_words="english")
+  X = vectorizer.fit_transform(df["text"]).toarray()
+
+  - Her metin 500 boyutlu sayısal vektöre dönüştürülür
+  - İngilizce stop-word'ler (the, a, is...) filtrelenir
+  - Sonuç: (51, 500) boyutlu NumPy matrisi
+
+Label Encoding (dataloader.py satır 38-40):
+
+  le = LabelEncoder()
+  le.fit(GENRES)           # sabit sıra garantisi
+  df["label"] = le.transform(df["genre"])
+
+Train/Test bölme (dataloader.py satır 46-48):
+
+  X_train, X_test, y_train, y_test = train_test_split(
+      X, y, test_size=0.2, random_state=42, stratify=y
+  )
+
+  - %80 eğitim (~41 örnek), %20 test (~10 örnek)
+  - stratify=y: sınıf dağılımı korunur
+
+PyTorch DataLoader (dataloader.py satır 17-57):
+
+  class BookDataset(Dataset):
+      def __init__(self, features, labels):
+          self.features = torch.tensor(features, dtype=torch.float32)
+          self.labels   = torch.tensor(labels,   dtype=torch.long)
+
+  - batch_size=16, eğitimde shuffle=True, testte shuffle=False
+  - Vectorizer ve LabelEncoder model/vectorizer.pkl, model/label_encoder.pkl
+    olarak kaydedilir (canlı tahmin için yeniden kullanılır)
+
+
+3. Basit MLP ile İlk Sonuçların Alınması
+=========================================
+
+Model olarak CNN değil MLP tercih edilmiştir — metin uzunluğu ve veri büyüklüğü küçük olduğundan TF-IDF + MLP kombinasyonu makul başlangıç noktasıdır.
+
+Eğitim döngüsü (train.py satır 24-50):
+
+  for epoch in range(epochs):
+      model.train()
+      for X_batch, y_batch in train_loader:
+          optimizer.zero_grad()
+          out  = model(X_batch)
+          loss = criterion(out, y_batch)   # CrossEntropyLoss
+          loss.backward()
+          optimizer.step()
+      scheduler.step()
+      # her epoch sonunda train + val metrikleri hesaplanır
+
+İlk sonuç beklentisi (küçük veri):
+Veri seti yalnızca 51 örnekten oluştuğundan model hızla ezberleme (overfitting) eğilimi gösterir. Test seti ~10 örnekten oluştuğu için tek bir hata %10 doğruluk düşüşü anlamına gelir. Bu nedenle "ilk başarı" genellikle %70-90 validation accuracy aralığında gözlemlenir, ancak küçük veri nedeniyle yüksek varyans söz konusudur.
+
+
+4. Model Mimarisi ve İlk Başarı Metriklerinin Sunumu
+=====================================================
+
+BookMLP Mimarisi (book_model.py satır 9-23):
+
+  Giriş: 500 (TF-IDF boyutu)
+     |
+  Linear(500 -> 256)  ->  ReLU  ->  Dropout(0.3)
+     |
+  Linear(256 -> 128)  ->  ReLU  ->  Dropout(0.3)
+     |
+  Linear(128 -> 6)    ->  (CrossEntropyLoss içi Softmax)
+  Çıkış: 6 sınıf logit
+
+Toplam katman: 3 doğrusal katman, 2 Dropout katmanı
+
+Optimizasyon konfigürasyonu (train.py satır 19-21):
+
+  Parametre    | Değer
+  -------------|-----------------------------------------------
+  Optimizer    | Adam
+  Learning rate| 0.001
+  Loss         | CrossEntropyLoss
+  LR Scheduler | StepLR (step=10, gamma=0.5) — her 10 epoch'ta LR yarıya iner
+
+Kaydedilen metrikler (model/metrics.json):
+
+  {
+    "history": {
+      "train_loss": [...],
+      "train_acc":  [...],
+      "val_loss":   [...],
+      "val_acc":    [...]
+    },
+    "final_val_acc": 0.XX,
+    "hyperparams": {...}
+  }
+
+Modelin /model ve /evaluation sayfalarında eğitim geçmişi grafikleri (plot_training_history) ve final validation accuracy sunulmaktadır.
+
+
+5. Hiper-Parametre Denemeleri ve Dropout Uygulaması
+====================================================
+
+Uygulama, kullanıcının web arayüzü üzerinden (/training sayfası) hiper-parametreleri değiştirerek model eğitmesine olanak tanır.
+
+Ayarlanabilir parametreler (train.py satır 14, app.py satır 216-220):
+
+  Parametre    | Varsayılan | Açıklama
+  -------------|------------|-----------------------------------------------
+  epochs       | 30         | Eğitim turu sayısı
+  lr           | 0.001      | Öğrenme hızı
+  hidden_dim   | 256        | İlk gizli katman boyutu (2. katman otomatik 128)
+  dropout_rate | 0.3        | Her iki Dropout katmanı için aynı oran
+  batch_size   | 16         | Mini-batch büyüklüğü
+
+Dropout'un rolü (book_model.py satır 14 ve 16):
+
+  nn.Dropout(dropout_rate)   # ReLU'dan sonra uygulanır
+
+  - Eğitim sırasında nöronların dropout_rate oranı rastgele sıfırlanır
+  - Test/tahmin sırasında model.eval() çağrısıyla Dropout devre dışı kalır
+    (predict() fonksiyonu bunu doğru şekilde uygular)
+  - 51 örneklik küçük veride overfitting riski yüksek olduğundan
+    dropout_rate=0.3 makul bir başlangıç noktasıdır; 0.4-0.5 denenebilir
+
+Önerilen deney sırası:
+  1. lr          : 0.001 -> 0.005 -> 0.0005
+  2. hidden_dim  : 128   -> 256   -> 512
+  3. dropout_rate: 0.2   -> 0.3   -> 0.5
+  4. epochs      : 20    -> 30    -> 50
+
+
+6. Karmaşıklık Matrisi ve Hata Analizi
+=======================================
+
+Confusion Matrix üretimi (evaluate.py satır 41-54):
+
+  def plot_confusion_matrix(y_true, y_pred):
+      cm = confusion_matrix(y_true, y_pred)
+      sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
+                  xticklabels=GENRES, yticklabels=GENRES)
+
+  - sklearn.metrics.confusion_matrix kullanılır
+  - Satırlar: Gerçek sınıf (Actual)
+  - Sütunlar: Tahmin edilen sınıf (Predicted)
+  - Sonuç base64 PNG olarak web'e gönderilir
+
+Classification Report (evaluate.py satır 106-108):
+
+  report = classification_report(y_true, y_pred,
+                                  target_names=GENRES, output_dict=True)
+
+  Her sınıf için ayrı ayrı:
+  - Precision : tahmin edilen bu sınıfın ne kadarı gerçekten bu sınıf?
+  - Recall    : bu sınıftaki örneklerin ne kadarı doğru tahmin edildi?
+  - F1-score  : Precision ve Recall'un harmonik ortalaması
+
+Beklenen hata kaynakları (bu veri setine özgü):
+
+  Karışıklık çifti          | Neden
+  --------------------------|-----------------------------------------------
+  Fiction <-> Science Fict. | Distopik romanlar (1984, Brave New World)
+                            | kelime dağarcığı örtüşüyor
+  Science <-> History       | Bilim tarihi kitapları (Sapiens, Cosmos)
+                            | ortak terimler içeriyor
+  Biography <-> History     | Tarihi kişiliklerin biyografileri
+                            | (Churchill, Gibbon)
+
+Hata analizi adımı: /evaluation rotasında run_full_evaluation() çağrılır —
+confusion matrix, training history grafiği ve classification report tek
+sayfada birlikte sunulur.
+
+
+Özet
+====
+Proje, küçük etiketli metin verisinde TF-IDF + 3 katmanlı MLP pipeline'ı
+uygulayan bütünleşik bir Flask uygulamasıdır. Tüm 6 aşama kodda tam olarak
+hayata geçirilmiştir.
