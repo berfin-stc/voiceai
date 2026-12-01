@@ -17,7 +17,7 @@ Yapay zeka destekli müzik pazaryeri web uygulaması arayüzü ve prototipi.
 Projeyi yerel ortamda çalıştırmak için:
 
 ```bash
-git clone [https://github.com/kullaniciadin/voiceai.git](https://github.com/kullaniciadin/voiceai.git)
+git clone [https://github.com/berfin-stc/voiceai.git](https://github.com/berfin-stc/voiceai.git)
 cd voiceai
 npm install
 npm run dev
